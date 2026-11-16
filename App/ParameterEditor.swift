@@ -258,6 +258,8 @@ struct ParameterRow: View {
 struct ParameterEditor: View {
     @Environment(AppState.self) private var appState
     var compact = false
+    /// Agent sessions take sampling from here but have their own brief, so the prompt is left out.
+    var showsPrompt = true
 
     var body: some View {
         @Bindable var appState = appState
@@ -273,10 +275,12 @@ struct ParameterEditor: View {
                     unavailableNote: dialect.supports(key) ? nil : "\(dialect.displayName) does not use this setting.")
             }
 
-            textSetting(
-                label: "System prompt", hint: ParameterCatalog.systemPromptHint,
-                placeholder: GenerationParameters.defaultSystemPrompt,
-                text: $appState.generation.systemPrompt, lines: compact ? 2...5 : 3...8)
+            if showsPrompt {
+                textSetting(
+                    label: "System prompt", hint: ParameterCatalog.systemPromptHint,
+                    placeholder: GenerationParameters.defaultSystemPrompt,
+                    text: $appState.generation.systemPrompt, lines: compact ? 2...5 : 3...8)
+            }
 
             textSetting(
                 label: "Stop sequences", hint: ParameterCatalog.stopHint,

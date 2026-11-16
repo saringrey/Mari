@@ -166,7 +166,8 @@ struct SettingsView: View {
             }
             let rows: [(String, String)] = [
                 ("App", appVersion),
-                ("Agent server", serverStateText),
+                ("Agent engine", appState.harness.engine == .mari ? "Mari (built in)" : "OpenCode"),
+                ("OpenCode server", serverStateText),
                 ("OpenCode", serverInfo.map { "v\($0.version) · pid \($0.pid)" } ?? "—"),
                 ("Project", appState.harness.projectDirectory ?? "none"),
                 ("Database", databaseText),

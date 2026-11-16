@@ -82,7 +82,8 @@ final class LocalAgentLiveTests: XCTestCase {
         print("REASONING chars \(reasoning)")
         print("REPLY \(text.prefix(400))")
         XCTAssertNil(failure, "agent execution failed: \(failure ?? "-")")
-        XCTAssertTrue(await collector.finished, "agent did not reach idle within 420s")
+        let finished = await collector.finished
+        XCTAssertTrue(finished, "agent did not reach idle within 420s")
         XCTAssertTrue(tools.contains("write"), "agent never called the write tool: \(tools)")
         XCTAssertTrue(tools.contains("bash"), "agent never called the bash tool: \(tools)")
 

@@ -105,7 +105,8 @@ struct RootView: View {
         }
         .task {
             if appState.models.isEmpty { await appState.loadModels() }
-            if !harness.isServerRunning {
+            // OpenCode is started only when it is the chosen engine; Mari's own needs no server.
+            if harness.engine == .openCode, !harness.isServerRunning {
                 await harness.startServer(veniceAPIKey: appState.veniceAPIKey)
             }
             appState.files.setRoot(harness.projectDirectory)
@@ -215,7 +216,7 @@ struct RootView: View {
             dragRegion
             modeToggle.frame(width: 124).layoutPriority(3)
             IconButton(systemName: "plus", label: newSessionLabel, size: 26) { startNewSession() }
-                .disabled(appState.workspaceMode == .agent && (harness.projectDirectory == nil || !harness.isServerRunning))
+                .disabled(appState.workspaceMode == .agent && harness.projectDirectory != nil && !harness.isReady)
             IconButton(systemName: "terminal", label: "\(appState.terminal.isVisible ? "Hide" : "Show") Terminal (⌘J)",
                        isActive: appState.terminal.isVisible, size: 26) {
                 appState.showModels = false
@@ -396,7 +397,7 @@ struct RootView: View {
                         }
                         .buttonStyle(.mari(.secondary, size: .small))
                     }
-                    if !harness.isServerRunning {
+                    if !harness.isReady {
                         Button("Start the agent server") {
                             Task { await harness.startServer(veniceAPIKey: appState.veniceAPIKey) }
                         }
@@ -407,7 +408,7 @@ struct RootView: View {
             ComposerBar(
                 text: $setupDraft,
                 placeholder: harness.projectDirectory == nil ? "Add a project to start an agent…" : "Tell the agent what to build…",
-                isSendBlocked: harness.projectDirectory == nil || !harness.isServerRunning || isCreatingAgent,
+                isSendBlocked: harness.projectDirectory == nil || !harness.isReady || isCreatingAgent,
                 onSend: startAgentFromDraft,
                 onStop: {}
             )
@@ -418,7 +419,7 @@ struct RootView: View {
 
     private func startAgentFromDraft() {
         let text = setupDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isCreatingAgent, harness.projectDirectory != nil, harness.isServerRunning else { return }
+        guard !text.isEmpty, !isCreatingAgent, harness.projectDirectory != nil, harness.isReady else { return }
         isCreatingAgent = true
         Task {
             defer { isCreatingAgent = false }

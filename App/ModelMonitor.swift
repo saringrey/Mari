@@ -241,7 +241,12 @@ struct MonitorPane: View {
             }
             return "On this Mac, not loaded"
         }
-        return isAgent ? "Venice through OpenCode" : "Venice"
+        return isAgent && activeEngine == .openCode ? "Venice through OpenCode" : "Venice"
+    }
+
+    /// The engine behind the open agent session, or the one a new session would get.
+    private var activeEngine: AgentEngine {
+        harness.activeSession.map { AgentEngine.of(sessionID: $0.id) } ?? harness.engine
     }
 
     private func meters(_ log: ModelMonitorLog) -> some View {
@@ -395,7 +400,25 @@ struct MonitorPane: View {
                 .font(Theme.caption).foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if let model = appState.selectedLocalModel {
+        if activeEngine == .mari {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Sampling").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.eyebrow)
+                Text("Applies to the agent's next step.").font(Theme.caption).foregroundStyle(Theme.textTertiary)
+                HStack(spacing: 6) {
+                    preset("Precise", temperature: 0.2, topP: 0.9)
+                    preset("Balanced", temperature: 0.7, topP: 0.95)
+                    preset("Loose", temperature: 1.1, topP: 1.0)
+                }
+                ParameterEditor(compact: true, showsPrompt: false)
+            }
+            if appState.selectedLocalModel != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Local model").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.eyebrow)
+                    LoadOptionsEditor(compact: true)
+                }
+                .disabled(harness.hasActiveWork)
+            }
+        } else if let model = appState.selectedLocalModel {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Local model").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.eyebrow)
                 HStack {

@@ -200,6 +200,15 @@ public struct HarnessEvent: Sendable, Equatable {
         case other
     }
 
+    /// An event made by Mari's own agent rather than decoded from OpenCode's stream.
+    public init(sessionID: String, payload: Payload) {
+        id = nil
+        type = "mari.agent"
+        created = Date().timeIntervalSince1970
+        self.sessionID = sessionID
+        self.payload = payload
+    }
+
     /// Decode one V2Event JSON object (the SSE frame's data payload).
     public init?(json: JSONValue) {
         guard let obj = json.objectValue, let type = obj["type"]?.stringValue else { return nil }

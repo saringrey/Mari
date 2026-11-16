@@ -176,29 +176,46 @@ struct ModelsHub: View {
     }
 }
 
-/// Whether the agent server shares the user's OpenCode account or keeps a profile of its own.
+/// Which engine runs agent sessions, and, for OpenCode, whether it shares the user's account.
 private struct AgentProfileSection: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
         @Bindable var harness = appState.harness
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Agent server")
-            if harness.providerBlocked && !harness.usesPrivateProfile {
-                NoticeRow(text: "OpenCode refused the last model. Your OpenCode account allows only its own providers, which blocks models on this Mac and Venice in agent sessions.")
-            }
-            Toggle(isOn: $harness.usesPrivateProfile) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Private agent profile").font(Theme.bodySmall).foregroundStyle(Theme.text)
-                    Text("Runs Mari's agent server apart from your OpenCode account, so that account's provider rules, MCP servers and saved sessions do not apply to it. Agent sessions started before the change stay with the profile that made them.")
-                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Agent engine")
+            HStack(spacing: 6) {
+                ForEach(AgentEngine.allCases) { engine in
+                    Button(engine.displayName) { harness.engine = engine }
+                        .buttonStyle(.mari(harness.engine == engine ? .primary : .secondary, size: .small))
+                        .accessibilityAddTraits(harness.engine == engine ? .isSelected : [])
                 }
             }
-            .toggleStyle(.switch)
             .disabled(harness.hasActiveWork)
-            .frame(maxWidth: 560, alignment: .leading)
+            Text(harness.engine.note)
+                .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("New sessions use this engine. A session keeps the engine it was started with.")
+                .font(Theme.caption).foregroundStyle(Theme.textTertiary)
+
+            if harness.engine == .openCode {
+                if let error = harness.serverError { NoticeRow(text: error) }
+                if harness.providerBlocked && !harness.usesPrivateProfile {
+                    NoticeRow(text: "OpenCode refused the last model. Your OpenCode account allows only its own providers, which blocks models on this Mac and Venice in agent sessions.")
+                }
+                Toggle(isOn: $harness.usesPrivateProfile) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Private agent profile").font(Theme.bodySmall).foregroundStyle(Theme.text)
+                        Text("Runs OpenCode apart from your OpenCode account, so that account's provider rules, MCP servers and saved sessions do not apply to it. Sessions started before the change stay with the profile that made them.")
+                            .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .disabled(harness.hasActiveWork)
+            }
         }
+        .frame(maxWidth: 560, alignment: .leading)
     }
 }
 

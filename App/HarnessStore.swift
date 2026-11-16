@@ -85,7 +85,35 @@ final class AgentSession: Identifiable {
     }
 }
 
-/// Owns the harness server, routes events to sessions, enforces execution policy.
+/// What runs an agent session: Mari's own tool loop, or the OpenCode program.
+enum AgentEngine: String, CaseIterable, Identifiable {
+    case mari, openCode
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .mari: return "Mari"
+        case .openCode: return "OpenCode"
+        }
+    }
+
+    var note: String {
+        switch self {
+        case .mari: return "Built in. Talks straight to the model with a short prompt, so small context windows go further. Needs nothing else installed."
+        case .openCode: return "Runs sessions through the OpenCode program. Larger toolset and prompt (about 26,000 tokens before your first message)."
+        }
+    }
+
+    /// Sessions keep the engine that created them; Mari's own carry this prefix.
+    static let nativePrefix = "mari_"
+
+    static func of(sessionID: String) -> AgentEngine {
+        sessionID.hasPrefix(nativePrefix) ? .mari : .openCode
+    }
+}
+
+/// Owns the agent engines, routes events to sessions, enforces execution policy.
 @MainActor
 @Observable
 final class HarnessStore {
@@ -132,6 +160,22 @@ final class HarnessStore {
     }
     /// Set when OpenCode refused the selected provider, which is what an account policy does.
     private(set) var providerBlocked = false
+    /// The engine new sessions are created with.
+    var engine: AgentEngine = UserDefaults.standard.string(forKey: "agentEngine").flatMap(AgentEngine.init(rawValue:)) ?? .mari {
+        didSet {
+            guard engine != oldValue else { return }
+            UserDefaults.standard.set(engine.rawValue, forKey: "agentEngine")
+            if engine == .openCode, !isServerRunning, !hasActiveWork {
+                Task { await startServer(veniceAPIKey: keyProvider?()) }
+            }
+        }
+    }
+    /// Whether a new session can be started right now.
+    var isReady: Bool { engine == .mari || isServerRunning }
+    var keyProvider: (() -> String?)?
+    @ObservationIgnored private var nativeAgents: [String: NativeAgent] = [:]
+    @ObservationIgnored private let nativeEvents = AsyncStream<HarnessEvent>.makeStream()
+    @ObservationIgnored private var nativeEventTask: Task<Void, Never>?
     @ObservationIgnored private var startTask: Task<OpenCodeClient, Error>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     private var currentEnvironment: [String: String] = [:]
@@ -293,15 +337,26 @@ final class HarnessStore {
     @discardableResult
     func newSession() async -> AgentSession? {
         guard !isRestoring else { return nil }
-        guard let client, isServerRunning else {
-            serverError = "Start the agent server first."
+        guard let directory = projectDirectory else {
+            serverError = "Add a project first."
             return nil
         }
-        guard let directory = projectDirectory else {
-            serverError = "Open a project directory first."
+        if engine == .mari {
+            sessionCounter += 1
+            serverError = nil
+            let session = AgentSession(id: AgentEngine.nativePrefix + UUID().uuidString.lowercased(),
+                                       title: "Session \(sessionCounter)", directory: directory)
+            sessions.append(session)
+            activeSessionID = session.id
+            persistSession(session)
+            return session
+        }
+        guard let client, isServerRunning else {
+            serverError = "OpenCode is not running yet. Start the agent server, or switch the engine to Mari in Models."
             return nil
         }
         sessionCounter += 1
+
         do {
             let info = try await client.createSession(.init(
                 title: "Session \(sessionCounter)",
@@ -325,6 +380,7 @@ final class HarnessStore {
     func discardSession(_ session: AgentSession) async {
         guard !session.isRunning else { return }
         sessions.removeAll { $0.id == session.id }
+        nativeAgents[session.id] = nil
         if activeSessionID == session.id { activeSessionID = sessions.first?.id }
         try? await persistence?.deleteAgentSession(id: session.id)
     }
@@ -336,6 +392,9 @@ final class HarnessStore {
         isPreparing = true
         defer { isPreparing = false }
         session.errorMessage = nil
+        if AgentEngine.of(sessionID: session.id) == .mari {
+            return await sendNative(text, in: session, app: app)
+        }
         do {
             let configured = try await app.agentConfiguration()
             let apiKey = configured.model.providerID == "venice" ? app.veniceAPIKey : nil
@@ -391,6 +450,64 @@ final class HarnessStore {
         if they want you to make it.
         """
 
+    // MARK: - Mari's own engine
+
+    private func nativeAgent(for session: AgentSession) -> NativeAgent? {
+        if let existing = nativeAgents[session.id] { return existing }
+        guard let directory = session.directory else { return nil }
+        if nativeEventTask == nil {
+            let stream = nativeEvents.stream
+            nativeEventTask = Task { [weak self] in
+                for await event in stream { self?.handle(event) }
+            }
+        }
+        let continuation = nativeEvents.continuation
+        let agent = NativeAgent(sessionID: session.id, directory: URL(fileURLWithPath: directory)) { event in
+            continuation.yield(event)
+        }
+        nativeAgents[session.id] = agent
+        return agent
+    }
+
+    private func nativeConfiguration(for session: AgentSession, app: AppState) async throws -> NativeAgentConfiguration {
+        let route = try await app.nativeAgentRoute()
+        let readOnly = policy.mode == .observe
+        let reference = app.knowledge.first { $0.id == session.memoryID }
+        let attachments = (reference.map { [$0.agentContext] } ?? []) + app.skills.enabledSkills.map(\.instructionText)
+        let prompt = NativeAgentTools.systemPrompt(
+            base: AppState.agentInstructions, directory: session.directory ?? "", readOnly: readOnly, attachments: attachments)
+        var sampling = app.generation
+        sampling.systemPrompt = ""
+        return NativeAgentConfiguration(
+            client: route.client, model: route.modelName, dialect: route.dialect, parameters: sampling,
+            systemPrompt: prompt, contextLength: route.contextLength, readOnly: readOnly)
+    }
+
+    private func sendNative(_ text: String, in session: AgentSession, app: AppState) async -> Bool {
+        do {
+            guard let agent = nativeAgent(for: session) else {
+                throw AppState.ChatRouteError.localUnavailable("This session has no project folder. Start a new session in a project.")
+            }
+            let configuration = try await nativeConfiguration(for: session, app: app)
+            // A session restored from disk starts with its saved transcript; a live one ignores this.
+            await agent.seed(session.messages.compactMap { message in
+                guard message.role != .system, !message.text.isEmpty else { return nil }
+                return ChatMessage(role: message.role == .user ? .user : .assistant, content: message.text)
+            })
+            session.modelID = (configuration.dialect == .venice ? "venice/" : "local/") + configuration.model
+            session.appendUserMessage(text)
+            session.isRunning = true
+            session.monitor.beginRun(model: app.currentModelName)
+            persistSession(session)
+            await agent.send(text, configuration: configuration)
+            return true
+        } catch {
+            session.errorMessage = (error as? AppState.ChatRouteError)?.message
+                ?? (error as? VeniceError)?.userMessage ?? error.localizedDescription
+            return false
+        }
+    }
+
     /// Inject enabled skills as named instruction entries; remove entries for skills turned off.
     private static func syncSkills(_ skills: [AgentSkill], session: AgentSession, client: OpenCodeClient) async throws {
         let desired = Set(skills.map(\.instructionKey))
@@ -414,17 +531,34 @@ final class HarnessStore {
     }
 
     func interrupt(_ session: AgentSession) async {
-        guard let client else { return }
-        try? await client.interrupt(sessionID: session.id)
+        if AgentEngine.of(sessionID: session.id) == .mari {
+            await nativeAgents[session.id]?.interrupt()
+            pendingPermissions.removeAll { $0.sessionID == session.id }
+        } else {
+            guard let client else { return }
+            try? await client.interrupt(sessionID: session.id)
+        }
         session.isRunning = false
         session.finalizeStreaming()
         session.monitor.endRun(failed: false, message: "Interrupted")
         session.appendSystemNote("Interrupted by user.")
     }
 
-    func compact(_ session: AgentSession) async {
+    func compact(_ session: AgentSession, app: AppState) async {
+        if AgentEngine.of(sessionID: session.id) == .mari {
+            guard !session.isRunning, let agent = nativeAgent(for: session) else { return }
+            do {
+                try await agent.compact(try await nativeConfiguration(for: session, app: app))
+                session.appendSystemNote("Earlier context summarized.")
+            } catch {
+                session.errorMessage = (error as? AppState.ChatRouteError)?.message
+                    ?? (error as? VeniceError)?.userMessage ?? error.localizedDescription
+            }
+            return
+        }
         guard let client else { return }
         do {
+
             try await client.compact(sessionID: session.id)
             session.appendSystemNote("Compaction requested — context will be summarized at the next step boundary.")
         } catch {
@@ -433,6 +567,10 @@ final class HarnessStore {
     }
 
     func refreshDiff(_ session: AgentSession) async {
+        if AgentEngine.of(sessionID: session.id) == .mari {
+            if let agent = nativeAgents[session.id] { session.diffs = await agent.diffs() }
+            return
+        }
         guard let client else { return }
         session.diffs = (try? await client.diff(sessionID: session.id)) ?? []
     }
@@ -440,14 +578,19 @@ final class HarnessStore {
     // MARK: - Permissions
 
     func reply(to request: HarnessPermissionRequest, decision: PermissionDecision, announce: Bool = true) async {
-        guard let client else { return }
-        do {
-            try await client.replyPermission(sessionID: request.sessionID, requestID: request.id, decision: decision)
+        if AgentEngine.of(sessionID: request.sessionID) == .mari {
+            await nativeAgents[request.sessionID]?.resolvePermission(id: request.id, decision: decision)
             pendingPermissions.removeAll { $0.id == request.id }
-        } catch {
-            sessions.first { $0.id == request.sessionID }?.errorMessage =
-                (error as? HarnessError)?.userMessage ?? error.localizedDescription
-            return
+        } else {
+            guard let client else { return }
+            do {
+                try await client.replyPermission(sessionID: request.sessionID, requestID: request.id, decision: decision)
+                pendingPermissions.removeAll { $0.id == request.id }
+            } catch {
+                sessions.first { $0.id == request.sessionID }?.errorMessage =
+                    (error as? HarnessError)?.userMessage ?? error.localizedDescription
+                return
+            }
         }
         if announce, let session = sessions.first(where: { $0.id == request.sessionID }) {
             session.appendSystemNote("\(decision == .reject ? "Denied" : "Approved") \(request.action): \(request.resources.joined(separator: ", "))")

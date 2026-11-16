@@ -176,7 +176,7 @@ final class DebugDriver {
             await appState.harness.interrupt(session)
         case "compact":
             guard let session = appState.harness.activeSession else { return "no agent session" }
-            await appState.harness.compact(session)
+            await appState.harness.compact(session, app: appState)
             return "compact error=\(session.errorMessage ?? "-")"
         case "tools-dump":
             guard let session = appState.harness.activeSession else { return "no agent session" }
@@ -197,8 +197,13 @@ final class DebugDriver {
             guard await appState.harness.newSession() != nil else {
                 return "session failed: \(appState.harness.serverError ?? "restoring")"
             }
+        case "engine":
+            guard let engine = AgentEngine.allCases.first(where: { $0.rawValue.lowercased() == argument.lowercased() }) else {
+                return "engine: \(appState.harness.engine.rawValue)"
+            }
+            appState.harness.engine = engine
         case "server":
-            return "state=\(appState.harness.serverState) error=\(appState.harness.serverError ?? "-") private=\(appState.harness.usesPrivateProfile) blocked=\(appState.harness.providerBlocked)"
+            return "engine=\(appState.harness.engine.rawValue) state=\(appState.harness.serverState) error=\(appState.harness.serverError ?? "-") private=\(appState.harness.usesPrivateProfile) blocked=\(appState.harness.providerBlocked)"
         case "reply-limit":
             if let limit = Int(argument) { appState.harness.localReplyLimit = limit }
         case "local-state":

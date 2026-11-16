@@ -248,8 +248,8 @@ final class AppState {
         """
 
     private static let chatInstructions = """
-        In Mari, Chat answers questions. Agent mode can inspect and modify files and run commands
-        using OpenCode. To set it up, choose Agent in the workspace switcher, add a project with the +
+        In Mari, Chat answers questions. Agent mode can inspect and modify files and run commands,
+        with Mari's built-in agent or with OpenCode. To set it up, choose Agent in the workspace switcher, add a project with the +
         beside Projects in the left sidebar, and start a session with the + beside Agent Sessions.
         Choose a model from the selector at the top of the window, or open Models for everything
         about models. Choose the execution mode in the agent composer. Use Build for editing and
@@ -286,6 +286,32 @@ final class AppState {
             throw ChatRouteError.localUnavailable("Add a Venice API key in Settings or choose a local model in the composer.")
         }
         return (HarnessModelRef(id: model.id, providerID: "venice"), [:])
+    }
+
+    /// Where Mari's own agent sends its requests: the same endpoints Chat uses.
+    struct AgentRoute {
+        var client: VeniceClient
+        var modelName: String
+        var dialect: ParameterDialect
+        var contextLength: Int
+    }
+
+    func nativeAgentRoute() async throws -> AgentRoute {
+        if let model = selectedLocalModel {
+            let route = try await chatRoute()
+            return AgentRoute(client: route.client, modelName: route.modelName, dialect: route.dialect,
+                              contextLength: agentContextLength(for: model))
+        }
+        guard let model = selectedVeniceModel else { throw ChatRouteError.noModel }
+        guard model.supportsTools else {
+            throw ChatRouteError.localUnavailable("\(model.displayName) cannot use tools. Choose a Venice model that can, or a model on this Mac.")
+        }
+        guard veniceAPIKey != nil else {
+            throw ChatRouteError.localUnavailable("Add a Venice API key in Models → Venice, or choose a model on this Mac.")
+        }
+        return AgentRoute(client: VeniceClient(configuration: .init(apiKey: veniceAPIKey, requestTimeout: 600)),
+                          modelName: model.id, dialect: .venice,
+                          contextLength: model.contextTokens > 0 ? model.contextTokens : LocalModelServer.defaultContextLength)
     }
 
     func agentContextLength(for model: LocalModel) -> Int {
@@ -392,6 +418,7 @@ final class AppState {
         sessions = [session]
         activeSessionID = session.id
         attachPersistence(to: session)
+        harness.keyProvider = { [weak self] in self?.veniceAPIKey }
         harness.onProjectDirectoryChange = { [weak self] path in
             self?.saveSetting("projectDirectory", path)
             if let path { self?.noteRecentProject(path) }

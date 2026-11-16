@@ -228,7 +228,7 @@ struct AgentView: View {
             }
             entries.append(.item("Manage saved conversations…", icon: "books.vertical") { appState.openSettings(.knowledge) })
             entries.append(.item("Compact session context", icon: "arrow.down.right.and.arrow.up.left",
-                                 disabled: session.messages.isEmpty) { Task { await harness.compact(session) } })
+                                 disabled: session.messages.isEmpty) { Task { await harness.compact(session, app: appState) } })
             return entries
         } label: {
             Image(systemName: active == nil ? "books.vertical" : "books.vertical.fill")
