@@ -60,6 +60,12 @@ public struct OpenCodeClient: Sendable {
         return items.map(HarnessSession.init(json:))
     }
 
+    /// Removes a session from the server. A server that does not offer the endpoint
+    /// keeps its copy; Mari still drops the session from its own list.
+    public func deleteSession(sessionID: String) async throws {
+        _ = try await post("/api/session/\(sessionID)", body: EmptyBody(), method: "DELETE")
+    }
+
     public func prompt(sessionID: String, text: String) async throws {
         struct Body: Encodable { var text: String }
         _ = try await post("/api/session/\(sessionID)/prompt", body: Body(text: text))

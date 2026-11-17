@@ -356,7 +356,6 @@ final class HarnessStore {
             return nil
         }
         sessionCounter += 1
-
         do {
             let info = try await client.createSession(.init(
                 title: "Session \(sessionCounter)",
@@ -375,16 +374,18 @@ final class HarnessStore {
         }
     }
 
-    #if DEBUG
-    /// Removes a session from Mari's list and database. Used by the debug driver to clean up after itself.
-    func discardSession(_ session: AgentSession) async {
+    /// Removes a session from Mari's list, the agent server and the database.
+    /// A running session is left alone until it stops.
+    func deleteSession(_ session: AgentSession) async {
         guard !session.isRunning else { return }
+        if AgentEngine.of(sessionID: session.id) == .openCode, let client {
+            try? await client.deleteSession(sessionID: session.id)
+        }
         sessions.removeAll { $0.id == session.id }
         nativeAgents[session.id] = nil
         if activeSessionID == session.id { activeSessionID = sessions.first?.id }
         try? await persistence?.deleteAgentSession(id: session.id)
     }
-    #endif
 
     @discardableResult
     func send(_ text: String, in session: AgentSession, app: AppState) async -> Bool {
@@ -558,7 +559,6 @@ final class HarnessStore {
         }
         guard let client else { return }
         do {
-
             try await client.compact(sessionID: session.id)
             session.appendSystemNote("Compaction requested — context will be summarized at the next step boundary.")
         } catch {

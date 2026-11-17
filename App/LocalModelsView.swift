@@ -154,6 +154,7 @@ struct LocalModelRow: View {
 /// Settings pane: every model found on this Mac, where Mari looks, and how models are loaded.
 struct LocalModelsPane: View {
     @Environment(AppState.self) private var appState
+    @State private var showPrepare = false
 
     private var store: LocalModelStore { appState.local }
 
@@ -169,6 +170,8 @@ struct LocalModelsPane: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
                 Spacer()
+                PillButton(title: "Prepare for model", kind: .quiet) { showPrepare = true }
+                    .help("Clear memory and the CPU before a large model loads")
                 PillButton(title: store.isScanning ? "Looking…" : "Look again", kind: .quiet) {
                     Task { await store.scan() }
                 }
@@ -206,6 +209,9 @@ struct LocalModelsPane: View {
         .task {
             if !store.hasScanned { await store.scan() }
             await store.refreshState()
+        }
+        .sheet(isPresented: $showPrepare) {
+            PrepareForModelSheet().environment(appState)
         }
     }
 

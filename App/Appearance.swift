@@ -58,6 +58,8 @@ struct WorkspaceAppearance: DynamicProperty {
     @AppStorage("workspaceMotionSpeed") var speed = 0.60
     @AppStorage("workspaceGlassOpacity") var glassOpacity = 0.78
     @AppStorage("workspaceDither") var dither = 0.30
+    /// Turns the background's accent hues slowly through the spectrum instead of holding the theme's.
+    @AppStorage("workspaceSpectrum") var spectrum = false
 
     @MainActor var background: WorkspaceBackground {
         WorkspaceBackground(rawValue: backgroundChoice) ?? Theme.hex.background0
@@ -70,6 +72,7 @@ struct WorkspaceAppearance: DynamicProperty {
         speed = 0.60
         glassOpacity = 0.78
         dither = 0.30
+        spectrum = false
     }
 }
 
@@ -92,13 +95,21 @@ struct WorkspaceBackdrop: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moves)) { context in
                     // A still frame is taken a little way in, where every shader has something to show.
                     let time = allowsMotion ? context.date.timeIntervalSince(startedAt) * appearance.speed * 4 + 20 : 20
+                    // The colour toggle: the two tints travel around the colour wheel, so the
+                    // same field reads differently without losing the theme's identity.
+                    let accent = appearance.spectrum
+                        ? Color(hex: HexColor.rotateHue(Theme.hex.accent, turns: time * 0.010))
+                        : Theme.accent
+                    let voice = appearance.spectrum
+                        ? Color(hex: HexColor.rotateHue(Theme.hex.secondary, turns: 0.5 + time * 0.010))
+                        : Theme.secondary
                     Rectangle().fill(Theme.background).colorEffect(Shader(
                         function: ShaderFunction(library: .default, name: name),
                         arguments: [
                             .float2(Float(size.width), Float(size.height)),
                             .float(Float(time)),
                             .float(Float(appearance.brightness)),
-                            .color(Theme.background), .color(Theme.accent), .color(Theme.secondary),
+                            .color(Theme.background), .color(accent), .color(voice),
                         ]))
                 }
             } else {
@@ -205,10 +216,17 @@ struct WorkspaceAppearancePane: View {
                 }
             }
 
+            if ThemeStore.shared.theme == .custom {
+                customThemeEditor
+            }
+
             VStack(alignment: .leading, spacing: 12) {
                 slider("Background strength", value: appearance.$brightness, in: 0.15...1.0)
                     .disabled(appearance.background == .none)
                 Toggle("Animate backgrounds and surfaces", isOn: appearance.$motion)
+                Toggle("Spectrum colors", isOn: appearance.$spectrum)
+                    .disabled(appearance.background == .none)
+                    .help("Slowly turns the background's accent colours through the wheel instead of holding the theme's own.")
                 slider("Motion speed", value: appearance.$speed, in: 0.20...1.0)
                     .disabled(!appearance.motion || reduceMotion)
                 slider("Sidebar opacity", value: appearance.$glassOpacity, in: 0.35...1.0)
@@ -228,6 +246,111 @@ struct WorkspaceAppearancePane: View {
                 .buttonStyle(.mari(.secondary, size: .small))
         }
         .frame(maxWidth: 600, alignment: .leading)
+    }
+
+    // MARK: Custom theme
+
+    /// Every well the custom theme owns. Edits apply immediately and persist.
+    private var customThemeEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Custom theme")
+            Text("The window, panels, type tiers, controls, terminal and the heart mark all derive from these colours.")
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)],
+                      alignment: .leading, spacing: 8) {
+                well("Window", \.background)
+                well("Panel", \.panel)
+                well("Text", \.text)
+                well("Accent", \.accent)
+                well("Bright accent", \.accentBright)
+                well("Ornament", \.ornament)
+                well("Second voice", \.secondary)
+            }
+            slider("Corner radius", value: customRadius, in: 0.2...1.6)
+            HStack(spacing: 10) {
+                Text("Typeface")
+                    .frame(width: 150, alignment: .leading)
+                    .accessibilityHidden(true)
+                Picker("Typeface", selection: customDesign) {
+                    Text("System").tag("default")
+                    Text("Serif").tag("serif")
+                    Text("Rounded").tag("rounded")
+                    Text("Mono").tag("monospaced")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            HStack(spacing: 10) {
+                Text("Flourish")
+                    .frame(width: 150, alignment: .leading)
+                    .accessibilityHidden(true)
+                Picker("Flourish", selection: customGimmick) {
+                    ForEach(ThemeGimmick.allCases, id: \.self) { gimmick in
+                        Text(gimmick.displayName).tag(gimmick.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                Spacer()
+                Button("Reset custom theme") {
+                    ThemeStore.shared.updateCustom(.defaults)
+                }
+                .buttonStyle(.mari(.quiet, size: .small))
+            }
+        }
+        .font(Theme.bodySmall)
+        .padding(14)
+        .panelStyle()
+        .frame(maxWidth: 620, alignment: .leading)
+    }
+
+    private func well(_ title: String,
+                      _ keyPath: WritableKeyPath<CustomThemeSettings, UInt32>) -> some View {
+        ColorPicker(title, selection: customColor(keyPath), supportsOpacity: false)
+            .font(Theme.caption)
+    }
+
+    private func customColor(_ keyPath: WritableKeyPath<CustomThemeSettings, UInt32>) -> Binding<Color> {
+        Binding(
+            get: { Color(hex: ThemeStore.shared.custom[keyPath: keyPath]) },
+            set: { newValue in
+                guard let hex = newValue.hexValue else { return }
+                var settings = ThemeStore.shared.custom
+                settings[keyPath: keyPath] = hex
+                ThemeStore.shared.updateCustom(settings)
+            })
+    }
+
+    private var customRadius: Binding<Double> {
+        Binding(
+            get: { ThemeStore.shared.custom.radiusScale },
+            set: { value in
+                var settings = ThemeStore.shared.custom
+                settings.radiusScale = value
+                ThemeStore.shared.updateCustom(settings)
+            })
+    }
+
+    private var customDesign: Binding<String> {
+        Binding(
+            get: { ThemeStore.shared.custom.design },
+            set: { value in
+                var settings = ThemeStore.shared.custom
+                settings.design = value
+                ThemeStore.shared.updateCustom(settings)
+            })
+    }
+
+    private var customGimmick: Binding<String> {
+        Binding(
+            get: { ThemeStore.shared.custom.gimmick },
+            set: { value in
+                var settings = ThemeStore.shared.custom
+                settings.gimmick = value
+                ThemeStore.shared.updateCustom(settings)
+            })
     }
 
     private func slider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
@@ -255,7 +378,8 @@ private struct ThemeSwatch: View {
     let action: () -> Void
 
     var body: some View {
-        let palette = theme.palette
+        // The custom swatch previews the user's own wells, not the placeholder defaults.
+        let palette = theme == .custom ? ThemeStore.shared.custom.palette : theme.palette
         let radius = 10 * palette.radiusScale
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {

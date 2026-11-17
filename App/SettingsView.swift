@@ -34,11 +34,19 @@ struct SettingsView: View {
                     ScrollView {
                         Group {
                             switch appState.settingsPane {
+                            case .account: AccountPane()
+                            case .general: GeneralPane()
                             case .appearance: WorkspaceAppearancePane()
+                            case .chat: ChatPane()
+                            case .agent: AgentPane()
                             case .skills: SkillsPane()
+                            case .marketplaces: MarketplaceBrowser(scrolling: false)
                             case .knowledge: knowledgePane
                             case .mcp: EmptyView()
+                            case .usage: UsagePane()
+                            case .privacy: PrivacyPane()
                             case .diagnostics: diagnosticsSection
+                            case .about: AboutPane()
                             }
                         }
                         .padding(.horizontal, 24)
@@ -58,57 +66,68 @@ struct SettingsView: View {
     // MARK: Rail
 
     private var rail: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(AppState.SettingsPane.allCases) { pane in
-                let isSelected = appState.settingsPane == pane
-                Button {
-                    appState.settingsPane = pane
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: icon(for: pane))
-                            .font(.system(size: 12))
-                            .foregroundStyle(isSelected ? Theme.accentBright : Theme.textTertiary)
-                            .frame(width: 18)
-                        Text(pane.rawValue)
-                            .font(Theme.bodySmall)
-                            .foregroundStyle(isSelected ? Theme.text : Theme.textSecondary)
-                        Spacer()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(AppState.SettingsCategory.allCases) { category in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(category.rawValue)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .textCase(.uppercase)
+                            .tracking(0.8)
+                            .padding(.leading, 10)
+                            .padding(.top, 6)
+                            .padding(.bottom, 2)
+                        ForEach(category.panes) { pane in
+                            railButton(pane)
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .rowHighlight(selected: isSelected)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                railFooter
             }
-            Button { appState.openModels() } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "cube").font(.system(size: 12)).foregroundStyle(Theme.textTertiary).frame(width: 18)
-                    Text("Models").font(Theme.bodySmall).foregroundStyle(Theme.textSecondary)
-                    Spacer()
-                    Image(systemName: "arrow.up.forward").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .rowHighlight()
-            }
-            .buttonStyle(.plain)
-            .help("Models, keys, parameters and prompts have their own page")
-            Spacer()
+            .padding(.vertical, 8)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 14)
         .background(Theme.backgroundDeep)
     }
 
-    private func icon(for pane: AppState.SettingsPane) -> String {
-        switch pane {
-        case .appearance: return "paintpalette"
-        case .skills: return "square.stack.3d.up"
-        case .knowledge: return "books.vertical"
-        case .mcp: return "puzzlepiece.extension"
-        case .diagnostics: return "stethoscope"
+    private func railButton(_ pane: AppState.SettingsPane) -> some View {
+        let isSelected = appState.settingsPane == pane
+        return Button {
+            appState.settingsPane = pane
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: pane.icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isSelected ? Theme.accentBright : Theme.textTertiary)
+                    .frame(width: 18)
+                Text(pane.rawValue)
+                    .font(Theme.bodySmall)
+                    .foregroundStyle(isSelected ? Theme.text : Theme.textSecondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .rowHighlight(selected: isSelected)
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var railFooter: some View {
+        Button { appState.openModels() } label: {
+            HStack(spacing: 9) {
+                Image(systemName: "cube").font(.system(size: 12)).foregroundStyle(Theme.textTertiary).frame(width: 18)
+                Text("Models").font(Theme.bodySmall).foregroundStyle(Theme.textSecondary)
+                Spacer()
+                Image(systemName: "arrow.up.forward").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .rowHighlight()
+        }
+        .buttonStyle(.plain)
+        .help("Models, keys, parameters and prompts have their own page")
     }
 
     private var knowledgePane: some View {

@@ -33,6 +33,10 @@ struct LeftSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sidebarProjectsExpanded") private var projectsExpanded = true
     @AppStorage("sidebarSessionsExpanded") private var sessionsExpanded = true
+    @AppStorage("accountDisplayName") private var displayName = AccountProfile.defaultName
+    @AppStorage("confirmDeletes") private var confirmDeletes = true
+    @State private var pointer: CGPoint?
+    @State private var pendingDelete: DeleteTarget?
     let mode: SidebarMode
     let width: CGFloat
     let appearance: WorkspaceAppearance
@@ -54,9 +58,101 @@ struct LeftSidebar: View {
         .foregroundStyle(Theme.text)
         .background {
             ZStack {
-                WorkspaceGlass(appearance: appearance)
+                SidebarDither(appearance: appearance, pointer: pointer)
                 ThemeParticles(gimmick: Theme.gimmick)
             }
+            // Only the surface feathers: rows, labels and controls sit above the mask,
+            // so the panel dissolves into the window without softening any text.
+            .mask(Self.edgeFeather)
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point):
+                // A few points of movement is enough; every pixel would redraw the rows.
+                if let pointer, hypot(point.x - pointer.x, point.y - pointer.y) < 3 { break }
+                pointer = point
+            case .ended:
+                pointer = nil
+            }
+        }
+        .confirmationDialog(
+            pendingDelete?.title ?? "",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            presenting: pendingDelete
+        ) { target in
+            Button(target.confirm, role: .destructive) { performDelete(target) }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text(target.message)
+        }
+    }
+
+    /// Opaque across the body, dissolving across the trailing edge.
+    /// The dissolve is long on purpose: a short ramp still reads as a line where the
+    /// panel's own colour stops, while a wide one lets the background come through.
+    private static var edgeFeather: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: .black, location: 0.0),
+            .init(color: .black, location: 0.80),
+            .init(color: .black.opacity(0.80), location: 0.88),
+            .init(color: .black.opacity(0.46), location: 0.94),
+            .init(color: .black.opacity(0.16), location: 0.98),
+            .init(color: .clear, location: 1.0),
+        ], startPoint: .leading, endPoint: .trailing)
+    }
+
+    /// What can be deleted from the sidebar, and what the confirmation says.
+    private enum DeleteTarget: Identifiable {
+        case chat(ChatSession)
+        case agent(AgentSession)
+        case project(String)
+
+        var id: String {
+            switch self {
+            case .chat(let session): return "chat-\(session.id)"
+            case .agent(let session): return "agent-\(session.id)"
+            case .project(let path): return "project-\(path)"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .chat: return "Delete this chat?"
+            case .agent: return "Delete this agent session?"
+            case .project: return "Delete this project?"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .chat: return "The chat is removed from Mari and its local database. This cannot be undone."
+            case .agent: return "The session and its transcript are removed. Files it changed stay as they are."
+            case .project: return "The project is removed from the sidebar. Its files on disk are not touched."
+            }
+        }
+
+        var confirm: String {
+            switch self {
+            case .chat: return "Delete chat"
+            case .agent: return "Delete session"
+            case .project: return "Delete project"
+            }
+        }
+    }
+
+    private func requestDelete(_ target: DeleteTarget) {
+        guard confirmDeletes else { performDelete(target); return }
+        pendingDelete = target
+    }
+
+    private func performDelete(_ target: DeleteTarget) {
+        switch target {
+        case .chat(let session): appState.deleteSession(session)
+        case .agent(let session): Task { await harness.deleteSession(session) }
+        case .project(let path): appState.forgetProject(path)
         }
     }
 
@@ -124,22 +220,30 @@ struct LeftSidebar: View {
 
     private func projectRow(_ path: String) -> some View {
         let isActive = harness.projectDirectory == path
-        return Button {
-            harness.projectDirectory = path
-        } label: {
-            HStack(spacing: 8) {
-                Circle().fill(isActive ? Theme.accentBright : .clear).frame(width: 4, height: 4)
-                Text((path as NSString).lastPathComponent)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(isActive ? Theme.text : Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
+        let name = (path as NSString).lastPathComponent
+        return HStack(spacing: 0) {
+            Button {
+                harness.projectDirectory = path
+            } label: {
+                HStack(spacing: 8) {
+                    Circle().fill(isActive ? Theme.accentBright : .clear).frame(width: 4, height: 4)
+                    Text(name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(isActive ? Theme.text : Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 13).padding(.trailing, 4)
+                .frame(height: 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.leading, 13).padding(.trailing, 8)
-            .frame(height: 26)
-            .rowHighlight(selected: isActive)
+            .buttonStyle(.plain)
+            RowDeleteButton(label: "Delete project \(name)") { requestDelete(.project(path)) }
+                .padding(.trailing, 2)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rowHighlight(selected: isActive)
         .help((path as NSString).abbreviatingWithTildeInPath)
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .themedContextMenu {
@@ -151,7 +255,7 @@ struct LeftSidebar: View {
                 appState.terminal.newSession(directory: path)
              },
              .separator,
-             .item("Remove from Mari", icon: "minus.circle", destructive: true) { appState.forgetProject(path) }]
+             .item("Delete project…", icon: "trash", destructive: true) { requestDelete(.project(path)) }]
         }
     }
 
@@ -227,37 +331,57 @@ struct LeftSidebar: View {
                 .foregroundStyle(isActive ? Theme.text : Theme.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(.leading, isBusy ? 12 : 13).padding(.trailing, 8)
+        .padding(.leading, isBusy ? 12 : 13).padding(.trailing, 4)
         .frame(height: 26)
-        .rowHighlight(selected: isActive)
     }
 
     private func agentSessionRow(_ session: AgentSession) -> some View {
-        Button {
-            harness.activeSessionID = session.id
-            appState.showModels = false
-        } label: {
-            sessionLabel(title: session.title, isActive: session.id == harness.activeSessionID, isBusy: session.isRunning)
+        HStack(spacing: 0) {
+            Button {
+                harness.activeSessionID = session.id
+                appState.showModels = false
+            } label: {
+                sessionLabel(title: session.title, isActive: session.id == harness.activeSessionID, isBusy: session.isRunning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(session.id == harness.activeSessionID ? .isSelected : [])
+            RowDeleteButton(label: "Delete session \(session.title)") { requestDelete(.agent(session)) }
+                .padding(.trailing, 2)
+                .disabled(session.isRunning)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(session.id == harness.activeSessionID ? .isSelected : [])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rowHighlight(selected: session.id == harness.activeSessionID)
         .themedContextMenu {
             [.item("Save to Knowledge", icon: "books.vertical",
                    disabled: session.messages.isEmpty || session.isRunning) {
                 Task { await appState.saveKnowledge(from: session) }
-            }]
+             },
+             .separator,
+             .item("Delete session…", icon: "trash", disabled: session.isRunning,
+                   destructive: true) { requestDelete(.agent(session)) }]
         }
     }
 
     private func chatSessionRow(_ session: ChatSession) -> some View {
-        Button {
-            appState.activeSessionID = session.id
-            appState.showModels = false
-        } label: {
-            sessionLabel(title: session.title, isActive: session.id == appState.activeSessionID, isBusy: session.isStreaming)
+        HStack(spacing: 0) {
+            Button {
+                appState.activeSessionID = session.id
+                appState.showModels = false
+            } label: {
+                sessionLabel(title: session.title, isActive: session.id == appState.activeSessionID, isBusy: session.isStreaming)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(session.id == appState.activeSessionID ? .isSelected : [])
+            RowDeleteButton(label: "Delete chat \(session.title)") { requestDelete(.chat(session)) }
+                .padding(.trailing, 2)
+                .disabled(session.isStreaming)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(session.id == appState.activeSessionID ? .isSelected : [])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rowHighlight(selected: session.id == appState.activeSessionID)
         .themedContextMenu {
             [.item("Save to Knowledge", icon: "books.vertical",
                    disabled: session.messages.isEmpty || session.isStreaming) {
@@ -268,15 +392,18 @@ struct LeftSidebar: View {
                 appState.exportActiveSession()
              },
              .separator,
-             .item("Import a chat…", icon: "square.and.arrow.down") { appState.importSession() }]
+             .item("Import a chat…", icon: "square.and.arrow.down") { appState.importSession() },
+             .separator,
+             .item("Delete chat…", icon: "trash", disabled: session.isStreaming,
+                   destructive: true) { requestDelete(.chat(session)) }]
         }
     }
 
     /// Who is signed in to this Mac, and the way into Settings. Nothing else lives here.
     private var footer: some View {
         HStack(spacing: 8) {
-            avatar
-            Text(NSUserName())
+            AccountAvatar(size: 22)
+            Text(displayName)
                 .font(.system(size: 12.5, weight: .medium))
                 .lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
@@ -284,15 +411,6 @@ struct LeftSidebar: View {
         }
         .padding(.leading, 12).padding(.trailing, 8)
         .padding(.vertical, 9)
-    }
-
-    private var avatar: some View {
-        Text(NSUserName().prefix(1).uppercased())
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(Theme.onAccent)
-            .frame(width: 22, height: 22)
-            .background(Theme.accent, in: Circle())
-            .accessibilityHidden(true)
     }
 
     // MARK: Icons only
@@ -321,7 +439,7 @@ struct LeftSidebar: View {
             IconButton(systemName: "plus", label: isAgent ? "New agent session" : "New chat", size: 28, action: newSession)
             Spacer(minLength: 0)
             IconButton(systemName: "gearshape", label: "Settings", size: 28) { appState.openSettings(appState.settingsPane) }
-            avatar.help(NSUserName()).padding(.bottom, 10)
+            AccountAvatar(size: 22).help(displayName).padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity)
     }
@@ -335,6 +453,30 @@ struct LeftSidebar: View {
                 .rowHighlight()
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
+/// A quiet trash button at the end of a sidebar row. It stays visible so deleting
+/// does not depend on discovering a context menu, and turns red under the pointer.
+private struct RowDeleteButton: View {
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(hovering ? Theme.danger : Theme.textTertiary)
+                .frame(width: 24, height: 24)
+                .background(hovering ? Theme.danger.opacity(0.12) : .clear, in: Theme.rowShape)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
         .accessibilityLabel(label)
         .help(label)
     }

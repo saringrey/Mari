@@ -181,7 +181,18 @@ struct MonitorPane: View {
         }
         .foregroundStyle(Theme.text)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background { WorkspaceGlass(appearance: appearance) }
+        .background {
+            // Only the glass feathers, so the pane opens out of the conversation instead
+            // of starting on a hard vertical rule. Rows and labels stay fully opaque.
+            WorkspaceGlass(appearance: appearance)
+                .mask(LinearGradient(stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black.opacity(0.30), location: 0.02),
+                    .init(color: .black.opacity(0.78), location: 0.06),
+                    .init(color: .black, location: 0.10),
+                    .init(color: .black, location: 1.0),
+                ], startPoint: .leading, endPoint: .trailing))
+        }
     }
 
     // MARK: Live

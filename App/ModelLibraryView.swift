@@ -120,7 +120,7 @@ struct ModelLibraryPane: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Run speed legend: fast, average, slow, won't fit")
+        .accessibilityLabel("Run speed legend: realtime, fast, average, slow, won't fit")
     }
 
     private var emptyState: some View {
@@ -139,11 +139,13 @@ struct ModelLibraryPane: View {
     }
 }
 
-/// Maps a run-speed tier to its badge color: green fast, accent average, amber slow, red won't fit.
+/// Maps a run-speed tier to its badge color, fastest brightest: bright accent realtime,
+/// green fast, muted accent average, amber slow, red won't fit.
 @MainActor func speedColor(_ speed: RunSpeed) -> Color {
     switch speed {
+    case .realtime: return Theme.accentBright
     case .fast: return Theme.success
-    case .average: return Theme.accentBright
+    case .average: return Theme.accent
     case .slow: return Theme.warning
     case .impossible: return Theme.danger
     }

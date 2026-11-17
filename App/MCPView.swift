@@ -5,6 +5,7 @@ struct MCPView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var showAdd = false
+    @State private var showPresets = false
     @State private var selectedToolName: String?
     @State private var argsText = ""
     /// Shown inside Settings, which already has a title and a close button.
@@ -40,6 +41,11 @@ struct MCPView: View {
             }
             .frame(width: 520, height: 560)
         }
+        .sheet(isPresented: $showPresets) {
+            MCPPresetsSheet()
+                .environment(appState)
+                .frame(width: 660, height: 640)
+        }
         .onChange(of: store.selectedServerID) {
             selectedToolName = nil
             argsText = ""
@@ -50,9 +56,12 @@ struct MCPView: View {
 
     private var serverList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 SectionHeader(title: "Configured")
                 Spacer()
+                Button("Presets") { showPresets = true }
+                    .buttonStyle(.mari(.quiet, size: .small))
+                    .help("Add a common MCP server, including local and unrestricted ones")
                 Button {
                     showAdd = true
                 } label: {

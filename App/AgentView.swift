@@ -6,6 +6,7 @@ struct AgentView: View {
     @Environment(AppState.self) private var appState
     let session: AgentSession
     @State private var composerText = ""
+    @State private var attachments: [ComposerAttachment] = []
     @State private var showDiff = false
     @State private var sending = false
     @FocusState private var focused: Bool
@@ -157,59 +158,63 @@ struct AgentView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 9) {
-            TextField("Ask anything…", text: $composerText, axis: .vertical)
+            if session.isRunning || sending {
+                WorkingStatusLine(seed: abs(session.id.hashValue % 97))
+                    .transition(.opacity)
+            }
+            if !attachments.isEmpty {
+                AttachmentChips(attachments: $attachments)
+            }
+            TextField("Whats the move?", text: $composerText, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.mono)
                 .foregroundStyle(Theme.text)
                 .lineLimit(2...8)
                 .focused($focused)
                 .onSubmit(transmit)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Theme.background.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Theme.text.opacity(focused ? 0.16 : 0.07), lineWidth: 1))
+                .animation(Theme.quick, value: focused)
             HStack(spacing: 8) {
+                ComposerCircleButton(systemName: "plus", label: "Attach files") {
+                    attachments.append(contentsOf: AttachmentPicker.choose())
+                }
                 executionModePicker
                 knowledgePicker
                 skillsMenu
-                Spacer(minLength: 2)
+                Spacer(minLength: 6)
                 if !session.diffs.isEmpty {
                     ComposerCircleButton(systemName: "doc.text.magnifyingglass",
                                          label: "Review changes (\(session.diffs.count) files)") { showDiff = true }
                 }
+                ModelSelector()
+                    .layoutPriority(1)
                 if sending {
                     ProgressView().controlSize(.small).accessibilityLabel("Preparing agent")
                 } else if session.isRunning {
-                    ComposerCircleButton(systemName: "stop.fill", label: "Stop agent", kind: .stop) {
+                    CyberSendButton(kind: .stop, label: "Stop agent") {
                         Task { await harness.interrupt(session) }
                     }
                 } else {
-                    ComposerCircleButton(systemName: "arrow.up", label: "Send task", kind: .send,
-                        isEnabled: !harness.isPreparing && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    CyberSendButton(
+                        label: "Send task (⏎)",
+                        isEnabled: !harness.isPreparing
+                            && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty),
                         action: transmit)
                 }
             }
         }
-        .workspaceComposer(focused: focused)
+        .composerCard(focused: focused)
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 8)
     }
 
-    private var executionModePicker: some View {
-        MenuButton(minWidth: 160) {
-            ExecutionMode.allCases.map { mode in
-                .item(mode.displayName, checked: harness.policy.mode == mode) { harness.policy.mode = mode }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(harness.policy.mode.displayName).font(.system(size: 12, weight: .medium))
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).accessibilityHidden(true)
-            }
-            .foregroundStyle(Theme.accentBright)
-            .padding(.horizontal, 8).frame(height: 24)
-            .background(Theme.selectedFill, in: Theme.rowShape)
-        }
-        .accessibilityLabel("Execution mode: \(harness.policy.mode.displayName)")
-        .help("Observe reads only. Build edits the project and asks before commands. Autonomous can run routine commands.")
-        .disabled(harness.hasActiveWork)
-    }
+    private var executionModePicker: some View { ExecutionModePicker() }
 
     private var knowledgePicker: some View {
         let active = appState.knowledge.first { $0.id == session.memoryID }
@@ -265,14 +270,80 @@ struct AgentView: View {
     }
 
     private func transmit() {
-        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attached = attachments
+        let text = [typed, AttachmentPicker.contextBlock(attached)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
         guard !text.isEmpty, !session.isRunning, !sending, !harness.isPreparing else { return }
         composerText = ""
+        attachments = []
         sending = true
         Task {
             let accepted = await harness.send(text, in: session, app: appState)
-            if !accepted && composerText.isEmpty { composerText = text }
+            if !accepted {
+                if composerText.isEmpty { composerText = typed }
+                attachments = attached
+            }
             sending = false
+        }
+    }
+}
+
+/// Observe / Build / Autonomous: how far the agent may act. Shared by the agent composer
+/// and the composer that starts a new agent session.
+struct ExecutionModePicker: View {
+    @Environment(AppState.self) private var appState
+
+    private var harness: HarnessStore { appState.harness }
+
+    var body: some View {
+        MenuButton(minWidth: 160) {
+            ExecutionMode.allCases.map { mode in
+                .item(mode.displayName, checked: harness.policy.mode == mode) { harness.policy.mode = mode }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(harness.policy.mode.displayName).font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.accentBright)
+            .padding(.horizontal, 8).frame(height: 24)
+            .background(Theme.selectedFill, in: Theme.rowShape)
+        }
+        .accessibilityLabel("Execution mode: \(harness.policy.mode.displayName)")
+        .help("Observe reads only. Build edits the project and asks before commands. Autonomous can run routine commands.")
+        .disabled(harness.hasActiveWork)
+    }
+}
+
+/// The line above the agent composer while it works. Almost always "Working…" — the
+/// odd joke is there so a long task is not a metronome.
+struct WorkingStatusLine: View {
+    var seed = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let phrases = [
+        "Working…", "Working…", "Working…", "On it…", "Working…",
+        "Still working…", "Working…", "One moment…",
+        "Casting spells…", "Making sure my dog has water…", "Arguing with the compiler…",
+        "Consulting the rubber duck…", "Untangling the spaghetti…", "Sharpening pencils…",
+        "Turning it off and on again…", "Reading the fine print…", "Bribing the tests…",
+        "Doing things, probably…",
+    ]
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 4.2)) { context in
+            let tick = Int(context.date.timeIntervalSinceReferenceDate / 4.2)
+            let index = (tick &+ seed) % Self.phrases.count
+            HStack(spacing: 8) {
+                SiriWaveIndicator(width: 64, height: 18, intensity: 0.85)
+                Text(Self.phrases[abs(index)])
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Working")
         }
     }
 }

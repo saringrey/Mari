@@ -125,15 +125,69 @@ final class AppState {
     var showSettings = false
     private(set) var knowledge: [ConversationKnowledge] = []
     private(set) var knowledgeError: String?
-    var settingsPane: SettingsPane = .appearance
+    var settingsPane: SettingsPane = .general
+
+    /// Settings are grouped, so the rail reads as a few short lists instead of one long one.
+    enum SettingsCategory: String, CaseIterable, Identifiable {
+        case account = "Account"
+        case workspace = "Workspace"
+        case intelligence = "Intelligence"
+        case system = "System"
+
+        var id: String { rawValue }
+
+        var panes: [SettingsPane] { SettingsPane.allCases.filter { $0.category == self } }
+    }
 
     enum SettingsPane: String, CaseIterable, Identifiable {
+        case account = "Account"
+        case general = "General"
         case appearance = "Appearance"
+        case chat = "Chat"
+        case agent = "Agent"
         case skills = "Skills"
+        case marketplaces = "Marketplaces"
         case knowledge = "Knowledge"
         case mcp = "MCP Servers"
+        case usage = "Usage"
+        case privacy = "Privacy"
         case diagnostics = "Diagnostics"
+        case about = "About"
+
         var id: String { rawValue }
+
+        var category: SettingsCategory {
+            switch self {
+            case .account: return .account
+            case .general, .appearance, .chat, .agent: return .workspace
+            case .skills, .marketplaces, .knowledge, .mcp, .usage: return .intelligence
+            case .privacy, .diagnostics, .about: return .system
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .account: return "person.crop.circle"
+            case .general: return "gearshape.2"
+            case .appearance: return "paintpalette"
+            case .chat: return "bubble.left.and.bubble.right"
+            case .agent: return "cpu"
+            case .skills: return "square.stack.3d.up"
+            case .marketplaces: return "storefront"
+            case .knowledge: return "books.vertical"
+            case .mcp: return "puzzlepiece.extension"
+            case .usage: return "chart.bar.xaxis"
+            case .privacy: return "hand.raised"
+            case .diagnostics: return "stethoscope"
+            case .about: return "info.circle"
+            }
+        }
+    }
+
+    /// Whether new chats are written to the database. Off means this launch keeps them in memory only.
+    var savesChatHistory: Bool {
+        get { UserDefaults.standard.object(forKey: "savesChatHistory") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "savesChatHistory") }
     }
 
     /// The Models page: everything about finding, choosing and shaping a model.
@@ -245,6 +299,11 @@ final class AppState {
         Respect permissions and report what the tools actually did and verified. Use earlier turns
         to resolve references and corrections. If a tool or prerequisite is missing, explain the
         actual blocker without inventing controls, permissions, or results.
+
+        Do not narrate your work step by step. Skip progress commentary such as “Now I’ll read the
+        file” or “Next, I’ll run the tests” and do not restate each tool call. Keep interim text to a
+        few words at most — the app already shows that you are working — and put the substance in the
+        final reply: what changed, what you verified, and anything that needs the user’s attention.
         """
 
     private static let chatInstructions = """
@@ -359,6 +418,19 @@ final class AppState {
         }
     }
 
+    func deleteAllKnowledge() {
+        let persistence = self.persistence
+        let ids = knowledge.map(\.id)
+        Task { for id in ids { try? await persistence?.deleteKnowledge(id: id) } }
+        knowledge = []
+        knowledgeError = nil
+    }
+
+    func clearRecentProjects() {
+        recentProjects = []
+        saveJSONSetting("recentProjects", recentProjects)
+    }
+
     func attachKnowledge(_ entry: ConversationKnowledge?, to session: AgentSession) {
         session.memoryID = entry?.id
         saveSetting("agentMemory/\(session.id)", entry?.id)
@@ -442,6 +514,37 @@ final class AppState {
         persistChatSession(session)
     }
 
+    /// Removes a chat from the list and the database. A fresh empty chat is left open
+    /// so there is always something to type into.
+    func deleteSession(_ session: ChatSession) {
+        guard !session.isStreaming else { return }
+        session.onUpdate = nil
+        let persistence = self.persistence
+        Task { try? await persistence?.deleteChatSession(id: session.id) }
+        sessions.removeAll { $0.id == session.id }
+        if activeSessionID == session.id || activeSessionID == nil {
+            activeSessionID = sessions.first?.id
+        }
+        if sessions.isEmpty { openFreshChat() }
+    }
+
+    /// Removes every chat. Used by the privacy controls.
+    func deleteAllChats() {
+        let persistence = self.persistence
+        let ids = sessions.map(\.id)
+        Task { for id in ids { try? await persistence?.deleteChatSession(id: id) } }
+        for session in sessions { session.onUpdate = nil }
+        sessions.removeAll()
+        openFreshChat()
+    }
+
+    private func openFreshChat() {
+        let session = ChatSession()
+        sessions = [session]
+        activeSessionID = session.id
+        attachPersistence(to: session)
+    }
+
     // MARK: Persistence
 
     private func attachPersistence(to session: ChatSession) {
@@ -452,7 +555,7 @@ final class AppState {
     }
 
     private func persistChatSession(_ session: ChatSession) {
-        guard let persistence else { return }
+        guard let persistence, savesChatHistory else { return }
         let snapshot = ChatSessionSnapshot(
             id: session.id, title: session.title,
             createdAt: session.createdAt, updatedAt: Date(),

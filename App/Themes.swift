@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The small flourish that belongs to one theme and no other.
-enum ThemeGimmick: Equatable {
+enum ThemeGimmick: String, Equatable, CaseIterable {
     /// The wave inside the heart rolls while an agent or a reply is working.
     case tide
     /// A block cursor blinks after the wordmark and faint scanlines cross the chrome.
@@ -18,6 +18,19 @@ enum ThemeGimmick: Equatable {
     case chromatic
     /// Plankton glimmer on and off in the sidebar.
     case plankton
+
+    var displayName: String {
+        switch self {
+        case .tide: return "Tide"
+        case .cursor: return "Cursor"
+        case .embers: return "Embers"
+        case .snow: return "Snow"
+        case .petals: return "Petals"
+        case .stamp: return "Stamp"
+        case .chromatic: return "Chromatic"
+        case .plankton: return "Plankton"
+        }
+    }
 }
 
 /// Every colour, face and proportion a theme decides. Views read these through `Theme`.
@@ -56,7 +69,7 @@ struct ThemePalette {
 }
 
 enum AppTheme: String, CaseIterable, Identifiable {
-    case tidewater, phosphor, ember, glacier, sakura, graphite, vapor, abyss
+    case tidewater, phosphor, ember, glacier, sakura, graphite, vapor, abyss, custom
 
     var id: Self { self }
 
@@ -70,6 +83,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .graphite: return "Graphite"
         case .vapor: return "Vapor"
         case .abyss: return "Abyss"
+        case .custom: return "Custom"
         }
     }
 
@@ -84,6 +98,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .graphite: return "Neutral greys, one white accent, nothing moving."
         case .vapor: return "Violet with magenta and cyan. The name prints off-register."
         case .abyss: return "Deep-sea teal. Plankton glimmer in the sidebar."
+        case .custom: return "Your own colours, corners, typeface and flourish."
         }
     }
 
@@ -178,7 +193,83 @@ enum AppTheme: String, CaseIterable, Identifiable {
                 displayFace: "Optima-Regular", radiusScale: 1.1, gimmick: .plankton, background0: .nebula,
                 ansi: [0x112428, 0xEA7C7C, 0x7CEBB0, 0xE3CF7A, 0x5C9CE8, 0xA890DC, 0x3FCFB6, 0xC4DAD6,
                        0x44605C, 0xF29A9A, 0x9CF2C6, 0xEEDD9C, 0x86B8F2, 0xC2AEEA, 0x7CEBD8, 0xDDF3F0])
+        case .custom:
+            return CustomThemeSettings.defaults.palette
         }
+    }
+}
+
+// MARK: - Custom theme
+
+/// Everything the custom theme lets the user decide. Stored as plain hex values so it
+/// round-trips through UserDefaults without dragging SwiftUI types into persistence.
+struct CustomThemeSettings: Codable, Equatable {
+    var background: UInt32 = 0x0E0D14
+    var panel: UInt32 = 0x16141F
+    var text: UInt32 = 0xEDEAF6
+    var accent: UInt32 = 0x8F86D8
+    var accentBright: UInt32 = 0xB9B0F5
+    var secondary: UInt32 = 0x5FA8B8
+    var ornament: UInt32 = 0xD7D0F2
+    var radiusScale: Double = 1.0
+    var design: String = "default"
+    var gimmick: String = ThemeGimmick.tide.rawValue
+
+    static let defaults = CustomThemeSettings()
+
+    private static let key = "customTheme"
+
+    static func load() -> CustomThemeSettings {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let saved = try? JSONDecoder().decode(CustomThemeSettings.self, from: data) else {
+            return .defaults
+        }
+        return saved
+    }
+
+    func save() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
+
+    var fontDesign: Font.Design {
+        switch design {
+        case "serif": return .serif
+        case "rounded": return .rounded
+        case "monospaced": return .monospaced
+        default: return .default
+        }
+    }
+
+    /// The theme's full palette, derived from the wells the user controls so the whole
+    /// interface — surfaces, type tiers, controls, terminal — follows the choice.
+    var palette: ThemePalette {
+        let deep = HexColor.darken(background, 0.30)
+        let raised = HexColor.lighten(panel, 0.07)
+        let onAccent: UInt32 = HexColor.luminance(accent) > 0.55 ? HexColor.darken(accent, 0.85) : 0xFFFFFF
+        let eyebrow = HexColor.mix(text, background, 0.55)
+        let tint = HexColor.lighten(accentBright, 0.10)
+        let success: UInt32 = 0x84CBA0
+        let warning: UInt32 = 0xDFBC7C
+        let danger: UInt32 = 0xE28179
+        let terminals = [deep, danger, success, warning, secondary, accent, HexColor.lighten(secondary, 0.2),
+                         HexColor.lighten(text, 0.1),
+                         HexColor.mix(text, background, 0.55), HexColor.lighten(danger, 0.2),
+                         HexColor.lighten(success, 0.2), HexColor.lighten(warning, 0.2),
+                         HexColor.lighten(secondary, 0.35), HexColor.lighten(accent, 0.3),
+                         HexColor.lighten(accentBright, 0.2), HexColor.lighten(text, 0.3)]
+        return ThemePalette(
+            background: background, backgroundDeep: deep, panel: panel, panelRaised: raised,
+            text: text, onAccent: onAccent,
+            accent: accent, accentHover: HexColor.lighten(accent, 0.10), accentBright: accentBright,
+            secondary: secondary, eyebrow: eyebrow, ornament: ornament, tint: tint, line: accent,
+            success: success, warning: warning, danger: danger,
+            lights: [danger, warning, accentBright],
+            displayFace: nil, displayDesign: fontDesign, displayWeight: .regular,
+            radiusScale: CGFloat(radiusScale),
+            gimmick: ThemeGimmick(rawValue: gimmick) ?? .tide,
+            background0: .none,
+            ansi: terminals)
     }
 }
 
@@ -192,18 +283,29 @@ final class ThemeStore {
 
     private(set) var theme: AppTheme
     private(set) var palette: ThemePalette
+    private(set) var custom: CustomThemeSettings
 
     private init() {
         let saved = UserDefaults.standard.string(forKey: Self.key).flatMap(AppTheme.init(rawValue:))
-        theme = saved ?? .tidewater
-        palette = (saved ?? .tidewater).palette
+        let loadedCustom = CustomThemeSettings.load()
+        let selected = saved ?? .tidewater
+        custom = loadedCustom
+        theme = selected
+        palette = selected == .custom ? loadedCustom.palette : selected.palette
     }
 
     func select(_ newTheme: AppTheme) {
         guard newTheme != theme else { return }
         theme = newTheme
-        palette = newTheme.palette
+        palette = newTheme == .custom ? custom.palette : newTheme.palette
         UserDefaults.standard.set(newTheme.rawValue, forKey: Self.key)
+    }
+
+    /// Rebuilds the live palette from edited custom values, without reselecting the theme.
+    func updateCustom(_ settings: CustomThemeSettings) {
+        custom = settings
+        settings.save()
+        if theme == .custom { palette = settings.palette }
     }
 }
 

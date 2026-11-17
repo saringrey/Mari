@@ -5,15 +5,19 @@ struct RootView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var composerText = ""
+    @State private var attachments: [ComposerAttachment] = []
     /// True while a message waits for the selected local model to finish loading.
     @State private var isWaitingForModel = false
     @State private var isRoutingChat = false
     @State private var setupDraft = ""
+    @State private var setupAttachments: [ComposerAttachment] = []
     @State private var isCreatingAgent = false
     @State private var showNewProject = false
     @State private var window: NSWindow?
     @State private var dragStartWidth: CGFloat?
     @State private var stormStartedAt: Date?
+    /// Width of the top bar's right-hand controls, which the centred model keeps clear of.
+    @State private var trailingControlsWidth: CGFloat = 330
     @AppStorage("sidebarMode") private var sidebarModeName = SidebarMode.expanded.rawValue
     @AppStorage("sidebarWidth") private var sidebarWidth = 236.0
     @AppStorage("monitorVisible") private var monitorVisible = false
@@ -49,7 +53,22 @@ struct RootView: View {
                     HStack(spacing: 0) {
                         centerPane
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Theme.background.opacity(hasConversation ? 0.6 : 0))
+                            // The conversation sits on a near-opaque surface: text over a moving
+                            // background is what made replies hard to read. Its leading edge
+                            // fades in, so the sidebar and the pane cross-fade instead of meeting.
+                            .background {
+                                // Surfaces cross-fade at both seams instead of butting up: the
+                                // fade only touches the surface, never the text on top of it.
+                                HStack(spacing: 0) {
+                                    LinearGradient(colors: [.clear, surfaceFill],
+                                                   startPoint: .leading, endPoint: .trailing)
+                                        .frame(width: 26)
+                                    surfaceFill
+                                    LinearGradient(colors: [surfaceFill, .clear],
+                                                   startPoint: .leading, endPoint: .trailing)
+                                        .frame(width: monitorVisible ? 26 : 0)
+                                }
+                            }
                             .clipped()
                         if monitorVisible {
                             PaneResizeHandle(onDrag: dragMonitor)
@@ -125,6 +144,9 @@ struct RootView: View {
             client: harness.client, projectDirectory: harness.projectDirectory, modelID: harness.selectedModelID)
     }
 
+    /// The conversation's own surface: nearly opaque, so replies stay readable.
+    private var surfaceFill: Color { Theme.background.opacity(hasConversation ? 0.97 : 0) }
+
     private var hasConversation: Bool {
         if appState.workspaceMode == .agent {
             if !appState.editor.openFiles.isEmpty { return true }
@@ -194,66 +216,89 @@ struct RootView: View {
     // MARK: Top bar
 
     private var topBar: some View {
-        HStack(spacing: 7) {
-            if sidebarMode == .hidden {
-                // Room for the window controls, which sit over the bar when the sidebar is away.
-                Color.clear.frame(width: 62, height: 1)
-                IconButton(systemName: "sidebar.left", label: sidebarMode.toggleLabel, size: 26) {
-                    setSidebarMode(.expanded)
-                }
-            }
-            dragRegion
-            if appState.workspaceMode == .agent {
-                projectButton.layoutPriority(1)
-            } else if let session = appState.activeSession, !session.messages.isEmpty {
-                Text(session.title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: 220)
-            }
-            ModelSelector().layoutPriority(1)
-            dragRegion
-            modeToggle.frame(width: 124).layoutPriority(3)
-            IconButton(systemName: "plus", label: newSessionLabel, size: 26) { startNewSession() }
-                .disabled(appState.workspaceMode == .agent && harness.projectDirectory != nil && !harness.isReady)
-            IconButton(systemName: "terminal", label: "\(appState.terminal.isVisible ? "Hide" : "Show") Terminal (⌘J)",
-                       isActive: appState.terminal.isVisible, size: 26) {
-                appState.showModels = false
-                appState.terminal.toggle(projectDirectory: harness.projectDirectory)
-            }
-            Button { appState.showModels ? (appState.showModels = false) : appState.openModels() } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "cube").font(.system(size: 11.5, weight: .medium))
-                    Text("Models").font(.system(size: 12.5, weight: .medium))
-                }
-                .foregroundStyle(appState.showModels ? Theme.onAccent : Theme.text)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(appState.showModels ? Theme.accent : Theme.chipFill, in: Theme.rowShape)
+        ZStack {
+            // Dragging anywhere the controls do not cover moves the window.
+            Color.clear
                 .contentShape(Rectangle())
-                .fixedSize()
-            }
-            .buttonStyle(.plain)
-            .layoutPriority(3)
-            .keyboardShortcut("m", modifiers: [.command, .shift])
-            .help("Find, choose and shape models (⇧⌘M)")
-            IconButton(systemName: "sidebar.right", label: "\(monitorVisible ? "Hide" : "Show") Model Monitor",
-                       isActive: monitorVisible && !appState.showModels, size: 26) {
-                if appState.showModels {
-                    appState.showModels = false
-                    monitorVisible = true
-                } else {
-                    monitorVisible.toggle()
+                .gesture(WindowDragGesture())
+                .accessibilityHidden(true)
+
+            // The model is the only thing in the middle of the bar. The chat and project
+            // names live in the sidebar, where they can be chosen and deleted. It keeps clear
+            // of the controls on the right (and the same width on the left, so it stays
+            // centred): in a narrow window the name truncates instead of sliding under them.
+            ModelSelector()
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, trailingControlsWidth + 8)
+
+            HStack(spacing: 7) {
+                if sidebarMode == .hidden {
+                    // Room for the window controls, which sit over the bar when the sidebar is away.
+                    Color.clear.frame(width: 62, height: 1)
+                    IconButton(systemName: "sidebar.left", label: sidebarMode.toggleLabel, size: 26) {
+                        setSidebarMode(.expanded)
+                    }
                 }
+                Spacer(minLength: 8)
             }
-            .keyboardShortcut("2", modifiers: [.command, .option])
+
+            HStack(spacing: 7) {
+                modeToggle.frame(width: 124)
+                Button { appState.showModels ? (appState.showModels = false) : appState.openModels() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "cube").font(.system(size: 11.5, weight: .medium))
+                        Text("Models").font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundStyle(appState.showModels ? Theme.onAccent : Theme.text)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(appState.showModels ? Theme.accent : Theme.chipFill, in: Theme.rowShape)
+                    .contentShape(Rectangle())
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .help("Find, choose and shape models (⇧⌘M)")
+                IconButton(systemName: "plus", label: newSessionLabel, size: 26) { startNewSession() }
+                    .disabled(appState.workspaceMode == .agent && harness.projectDirectory != nil && !harness.isReady)
+                IconButton(systemName: "terminal", label: "\(appState.terminal.isVisible ? "Hide" : "Show") Terminal (⌘J)",
+                           isActive: appState.terminal.isVisible, size: 26) {
+                    appState.showModels = false
+                    appState.terminal.toggle(projectDirectory: harness.projectDirectory)
+                }
+                IconButton(systemName: "sidebar.right", label: "\(monitorVisible ? "Hide" : "Show") Model Monitor",
+                           isActive: monitorVisible && !appState.showModels, size: 26) {
+                    if appState.showModels {
+                        appState.showModels = false
+                        monitorVisible = true
+                    } else {
+                        monitorVisible.toggle()
+                    }
+                }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trailingControlsWidth = $0 }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .foregroundStyle(Theme.text)
         .padding(.leading, 10)
         .padding(.trailing, 9)
         .frame(height: 40)
-        .background { WorkspaceGlass(appearance: appearance, minimumOpacity: 0.70, textureStrength: 0.2) }
+        .background {
+            // The bar's own surface fades into the sidebar on the left and into the pane
+            // below it, so the chrome reads as one continuous material.
+            WorkspaceGlass(appearance: appearance, minimumOpacity: 0.70, textureStrength: 0.2)
+                .mask(LinearGradient(stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: 0.045),
+                ], startPoint: .leading, endPoint: .trailing))
+                .mask(LinearGradient(stops: [
+                    .init(color: .black, location: 0.0),
+                    .init(color: .black, location: 0.80),
+                    .init(color: .clear, location: 1.0),
+                ], startPoint: .top, endPoint: .bottom))
+        }
         .background {
             // The sidebar shortcut lives here so it works whichever size the sidebar is.
             Button("Change sidebar size") { setSidebarMode(sidebarMode.next) }
@@ -261,49 +306,6 @@ struct RootView: View {
                 .opacity(0)
                 .accessibilityHidden(true)
         }
-    }
-
-    private var dragRegion: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .gesture(WindowDragGesture())
-            .frame(minWidth: 6, maxWidth: .infinity)
-            .accessibilityHidden(true)
-    }
-
-    /// The project in use, as its path. Opens the other projects.
-    private var projectButton: some View {
-        let path = harness.projectDirectory
-        return MenuButton(minWidth: 230) {
-            var entries: [MenuEntry] = appState.recentProjects.map { project in
-                .item((project as NSString).lastPathComponent, icon: "folder", checked: project == path) {
-                    harness.projectDirectory = project
-                }
-            }
-            if !entries.isEmpty { entries.append(.separator) }
-            entries.append(.item("New project…", icon: "plus") { showNewProject = true })
-            if let path {
-                entries.append(.item("Show in Finder", icon: "arrow.up.forward.square") {
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
-                })
-            }
-            return entries
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "folder").font(.system(size: 10.5)).foregroundStyle(Theme.textSecondary)
-                    .accessibilityHidden(true)
-                Text(path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No project")
-                    .font(Theme.monoSmall)
-                    .foregroundStyle(path == nil ? Theme.textTertiary : Theme.text)
-                    .lineLimit(1).truncationMode(.head)
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .frame(maxWidth: 240)
-            .background(Theme.chipFill, in: Theme.rowShape)
-        }
-        .accessibilityLabel("Project: \(path ?? "none")")
-        .help(path ?? "Add a project for the agent to work in")
     }
 
     private var newSessionLabel: String {
@@ -408,23 +410,34 @@ struct RootView: View {
             ComposerBar(
                 text: $setupDraft,
                 placeholder: harness.projectDirectory == nil ? "Add a project to start an agent…" : "Tell the agent what to build…",
+                isBusy: false,
                 isSendBlocked: harness.projectDirectory == nil || !harness.isReady || isCreatingAgent,
+                sendLabel: "Start agent",
+                attachments: $setupAttachments,
+                modelSlot: AnyView(ModelSelector()),
                 onSend: startAgentFromDraft,
                 onStop: {}
-            )
+            ) {
+                ExecutionModePicker()
+            }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
     }
 
     private func startAgentFromDraft() {
-        let text = setupDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = setupDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attached = setupAttachments
+        let text = [typed, AttachmentPicker.contextBlock(attached)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
         guard !text.isEmpty, !isCreatingAgent, harness.projectDirectory != nil, harness.isReady else { return }
         isCreatingAgent = true
         Task {
             defer { isCreatingAgent = false }
             if let session = await harness.newSession() {
                 setupDraft = ""
+                setupAttachments = []
                 if !(await harness.send(text, in: session, app: appState)) {
                     session.unsentDraft = text
                 }
@@ -477,10 +490,12 @@ struct RootView: View {
             }
             ComposerBar(
                 text: $composerText,
-                placeholder: "Ask me anything privately…",
+                placeholder: "Whats the move?",
                 isBusy: session.isStreaming,
                 isSendBlocked: isRoutingChat,
                 stopLabel: "Stop generation",
+                attachments: $attachments,
+                modelSlot: AnyView(ModelSelector()),
                 onSend: { transmit(session: session) },
                 onStop: { session.cancel() }
             ) {
@@ -501,11 +516,16 @@ struct RootView: View {
     }
 
     private func transmit(session: ChatSession) {
-        let text = composerText
+        let typed = composerText
+        let attached = attachments
+        let text = [typed, AttachmentPicker.contextBlock(attached)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !isRoutingChat, !session.isStreaming else { return }
         isRoutingChat = true
         composerText = ""
+        attachments = []
         session.errorMessage = nil
         Task {
             // A local model that is not in memory yet is loaded first; the message waits for it.
@@ -519,7 +539,9 @@ struct RootView: View {
                 session.send(text: text, route: route, parameters: appState.chatGeneration)
             } catch {
                 session.errorMessage = (error as? AppState.ChatRouteError)?.message ?? error.localizedDescription
-                if composerText.isEmpty { composerText = text }   // hand the unsent message back
+                // Hand the unsent message and its files back.
+                if composerText.isEmpty { composerText = typed }
+                attachments = attached
             }
         }
     }
@@ -553,12 +575,14 @@ struct ChatView: View {
 
 struct MessageBubble: View {
     let message: ChatSession.DisplayMessage
+    @AppStorage("chatTimestamps") private var chatTimestamps = false
 
     var body: some View {
         MessageRow(
             speaker: message.role == .user ? .person : .assistant(name: "Mari"),
             text: message.text,
-            isStreaming: message.isStreaming
+            isStreaming: message.isStreaming,
+            timestamp: chatTimestamps ? message.createdAt : nil
         )
     }
 }
@@ -570,11 +594,7 @@ struct EmptyStateView<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(Theme.displayFont(size: 34))
-                .tracking(-0.6)
-                .foregroundStyle(Theme.text)
-                .accessibilityAddTraits(.isHeader)
+            ShimmeringTitle(text: title, emphasis: "Zero", size: 34)
             content()
         }
         .frame(maxWidth: 400, alignment: .leading)

@@ -83,19 +83,25 @@ public struct CatalogModel: Sendable, Equatable, Identifiable, Codable {
         if fraction > 0.85 { memoryTier = .impossible }
         else if fraction > 0.60 { memoryTier = .slow }
         else if fraction > 0.35 { memoryTier = .average }
-        else { memoryTier = .fast }
+        else if fraction > 0.12 { memoryTier = .fast }
+        else { memoryTier = .realtime }
         let gigabytes = Double(bytes) / 1_000_000_000
-        let sizeTier: RunSpeed = gigabytes > 24 ? .slow : (gigabytes > 10 ? .average : .fast)
+        let sizeTier: RunSpeed
+        if gigabytes > 24 { sizeTier = .slow }
+        else if gigabytes > 10 { sizeTier = .average }
+        else if gigabytes > 2.5 { sizeTier = .fast }
+        else { sizeTier = .realtime }
         return max(memoryTier, sizeTier)
     }
 }
 
 /// A machine-aware estimate of how a local model will perform, ordered slowest-last.
 public enum RunSpeed: String, Sendable, CaseIterable, Comparable, Codable {
-    case fast, average, slow, impossible
+    case realtime, fast, average, slow, impossible
 
     public var label: String {
         switch self {
+        case .realtime: return "Realtime"
         case .fast: return "Fast"
         case .average: return "Average"
         case .slow: return "Slow"
@@ -105,6 +111,7 @@ public enum RunSpeed: String, Sendable, CaseIterable, Comparable, Codable {
 
     public var detail: String {
         switch self {
+        case .realtime: return "Laser-fast on this Mac — replies arrive at near-realtime speed."
         case .fast: return "Runs quickly on this Mac."
         case .average: return "Runs at a moderate speed on this Mac."
         case .slow: return "Will run slowly on this Mac."

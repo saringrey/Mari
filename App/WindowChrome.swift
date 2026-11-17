@@ -201,12 +201,13 @@ struct HeartStorm: View {
 /// The mark in the sidebar header. Click it five times in quick succession for the heart storm.
 struct MarkButton: View {
     var size: CGFloat
-    /// The wave rolls while something is working (Tidewater's flourish).
+    /// The M drifts inside the heart while something is working (Tidewater's flourish).
     var isWorking = false
     let onSecret: () -> Void
     @State private var taps: [Date] = []
     @State private var kick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActive
 
     var body: some View {
         Button {
@@ -230,17 +231,29 @@ struct MarkButton: View {
 
     @ViewBuilder
     private var mark: some View {
-        if Theme.gimmick == .stamp {
-            MariHeartMark(color: Theme.onAccent, size: size * 0.72)
-                .frame(width: size, height: size)
-                .background(Theme.accent, in: RoundedRectangle(cornerRadius: size * 0.16, style: .continuous))
-        } else if Theme.gimmick == .tide, isWorking, !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                MariHeartMark(color: Theme.accentBright, size: size,
+        // A white heart with nothing behind it, breathing a slow glow in the theme's accent.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || controlActive != .key)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            let breath = reduceMotion ? 0.4 : 0.5 + 0.5 * sin(time * 1.3)
+            heart
+                // A very slow breath: enough to feel alive, far too slow to distract.
+                .scaleEffect(1 + 0.014 * breath)
+                .rotationEffect(.degrees(reduceMotion ? 0 : 0.6 * sin(time * 0.62)))
+                .shadow(color: Theme.accent.opacity(0.18 + 0.30 * breath),
+                        radius: size * (0.08 + 0.16 * breath))
+        }
+        .frame(width: size, height: size)
+    }
+
+    @ViewBuilder
+    private var heart: some View {
+        if Theme.gimmick == .tide, isWorking, !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: controlActive != .key)) { context in
+                MariHeartMark(color: .white, size: size,
                               wavePhase: context.date.timeIntervalSinceReferenceDate * 3.2)
             }
         } else {
-            MariHeartMark(color: Theme.accentBright, size: size)
+            MariHeartMark(color: .white, size: size)
         }
     }
 }

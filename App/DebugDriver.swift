@@ -47,6 +47,9 @@ final class DebugDriver {
 
     private func start() {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // A directly launched debug build is not always front-most, which leaves its
+        // accessibility tree incomplete and its window unable to take synthetic clicks.
+        NSApp.activate(ignoringOtherApps: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.poll() }
         }
@@ -154,7 +157,7 @@ final class DebugDriver {
             guard let session = appState.harness.activeSession, session.title.hasPrefix(argument), !argument.isEmpty else {
                 return "discard-session: active session title does not start with \(argument)"
             }
-            await appState.harness.discardSession(session)
+            await appState.harness.deleteSession(session)
         case "monitor-dump":
             guard let session = appState.harness.activeSession else { return "no agent session" }
             return session.monitor.events.map { "[\($0.kind)] \($0.title): \($0.body.prefix(120))" }.joined(separator: " || ")
@@ -242,9 +245,11 @@ final class DebugDriver {
         case "resize":
             let dimensions = argument.split(separator: " ").compactMap { Double($0) }
             guard dimensions.count == 2, dimensions.allSatisfy({ $0.isFinite && $0 > 0 }),
-                  let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Mari Native" }) else {
+                   let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Mari Native" }) else {
                 return "resize: expected width and height for the workspace window"
             }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
             window.setContentSize(NSSize(width: dimensions[0], height: dimensions[1]))
         case "snap":
             return snap(argument)

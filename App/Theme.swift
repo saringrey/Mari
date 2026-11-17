@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Mari design system. Every value comes from the selected theme's palette (see Themes.swift),
 /// so a theme owns its whole colour language, display face and corner proportions.
@@ -410,10 +411,12 @@ enum MariHeartGeometry {
     }
 }
 
+/// The mark: an open heart holding an M. The M is the monogram; when `wavePhase` is
+/// given it drifts on a slow sine, which is the working flourish.
 struct MariHeartMark: View {
     var color: Color = Theme.text
     var size: CGFloat = 28
-    /// When set, the wave is drawn as a travelling sine at this phase instead of at rest.
+    /// When set, the M drifts vertically at this phase instead of sitting still.
     var wavePhase: Double?
 
     var body: some View {
@@ -421,21 +424,180 @@ struct MariHeartMark: View {
             let s = canvasSize.width / 32
             let style = StrokeStyle(lineWidth: 1.6 * s, lineCap: .round, lineJoin: .round)
             context.stroke(MariHeartGeometry.heart(scale: s), with: .color(color), style: style)
-            if let wavePhase {
-                var wave = Path()
-                for step in 0...32 {
-                    let x = 8 + Double(step) * 0.5
-                    let y = 17 + 1.7 * sin((x - 8) / 16 * 3 * .pi + wavePhase)
-                    let point = CGPoint(x: x * s, y: y * s)
-                    if step == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
-                }
-                context.stroke(wave, with: .color(color), style: style)
-            } else {
-                context.stroke(MariHeartGeometry.wave(scale: s), with: .color(color), style: style)
-            }
+            let lift = wavePhase.map { 0.42 * sin($0) } ?? 0
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: (y + lift) * s) }
+            var monogram = Path()
+            monogram.move(to: p(11.7, 19.2))
+            monogram.addLine(to: p(13.0, 13.4))
+            monogram.addLine(to: p(16.0, 17.3))
+            monogram.addLine(to: p(19.0, 13.4))
+            monogram.addLine(to: p(20.3, 19.2))
+            context.stroke(monogram, with: .color(color),
+                           style: StrokeStyle(lineWidth: 1.75 * s, lineCap: .round, lineJoin: .round))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Shimmer
+
+/// A display title where one word carries a slow travelling highlight.
+struct ShimmeringTitle: View {
+    let text: String
+    var emphasis: String
+    var size: CGFloat = 34
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActive
+
+    private var font: Font { Theme.displayFont(size: size) }
+
+    var body: some View {
+        // The title is drawn with the emphasised word left clear, and the word is painted
+        // only by the moving gradient. Adding light over already-white glyphs (the earlier
+        // .plusLighter overlay) saturated to white, so the shimmer could not be seen at all.
+        titleText(word: .clear, rest: Theme.text)
+            .overlay {
+                shimmer
+                    .mask(titleText(word: .white, rest: .clear))
+                    .shadow(color: Theme.accentBright.opacity(0.45), radius: 10)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// The title with the emphasised word in one colour and the rest in another. Both
+    /// layers share this, so the word in the mask sits exactly over the gap in the base.
+    private func titleText(word: Color, rest: Color) -> Text {
+        let pieces = text.components(separatedBy: emphasis)
+        var styled = AttributedString()
+        for (index, piece) in pieces.enumerated() {
+            var part = AttributedString(piece)
+            part.foregroundColor = pieces.count > 1 ? rest : word
+            styled += part
+            if index < pieces.count - 1 {
+                var emphasised = AttributedString(emphasis)
+                emphasised.foregroundColor = word
+                styled += emphasised
+            }
+        }
+        return Text(styled).font(font).tracking(-0.6)
+    }
+
+    @ViewBuilder
+    private var shimmer: some View {
+        if reduceMotion {
+            Rectangle().fill(LinearGradient(colors: [Theme.ornament, Theme.accentBright],
+                                            startPoint: .leading, endPoint: .trailing))
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: controlActive != .key)) { context in
+                GeometryReader { proxy in
+                    let width = max(1, proxy.size.width)
+                    let period = 4.2
+                    let progress = context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: period) / period
+                    // The tile is twice the title's width and holds four crests, so a
+                    // highlight keeps crossing the word instead of one pass every few seconds.
+                    LinearGradient(stops: shimmerStops, startPoint: .leading, endPoint: .trailing)
+                        .frame(width: width * 2)
+                        .offset(x: -width + CGFloat(progress) * width)
+                }
+            }
+        }
+    }
+
+    /// A tinted base with bright travelling crests. The stop at 1.0 repeats the stop at
+    /// 0.0, so a whole-tile slide lands exactly where it started and the loop has no seam.
+    private var shimmerStops: [Gradient.Stop] {
+        // Held well below the title's own white so the word reads as set apart, and each
+        // crest visibly brightens it as it passes.
+        let base = Theme.ornament.opacity(0.5)
+        var stops: [Gradient.Stop] = []
+        for index in 0..<4 {
+            let origin = Double(index) * 0.25
+            stops.append(.init(color: base, location: origin))
+            stops.append(.init(color: Theme.accentBright.opacity(0.85), location: origin + 0.06))
+            stops.append(.init(color: .white, location: origin + 0.09))
+            stops.append(.init(color: Theme.accentBright.opacity(0.85), location: origin + 0.12))
+            stops.append(.init(color: base, location: origin + 0.18))
+        }
+        stops.append(.init(color: base, location: 1.0))
+        return stops
+    }
+}
+
+// MARK: - Colour maths
+
+extension Color {
+    /// The colour as 0xRRGGBB, or nil when it cannot be expressed in sRGB.
+    var hexValue: UInt32? {
+        guard let srgb = NSColor(self).usingColorSpace(.sRGB) else { return nil }
+        let red = UInt32((srgb.redComponent * 255).rounded())
+        let green = UInt32((srgb.greenComponent * 255).rounded())
+        let blue = UInt32((srgb.blueComponent * 255).rounded())
+        return (red << 16) | (green << 8) | blue
+    }
+}
+
+enum HexColor {
+    static func components(_ hex: UInt32) -> (r: Double, g: Double, b: Double) {
+        (Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255)
+    }
+
+    static func make(_ r: Double, _ g: Double, _ b: Double) -> UInt32 {
+        func clamp(_ value: Double) -> UInt32 { UInt32(max(0, min(255, (value * 255).rounded()))) }
+        return (clamp(r) << 16) | (clamp(g) << 8) | clamp(b)
+    }
+
+    /// Moves every channel toward white by `amount` (0…1).
+    static func lighten(_ hex: UInt32, _ amount: Double) -> UInt32 {
+        let c = components(hex)
+        return make(c.r + (1 - c.r) * amount, c.g + (1 - c.g) * amount, c.b + (1 - c.b) * amount)
+    }
+
+    /// Moves every channel toward black by `amount` (0…1).
+    static func darken(_ hex: UInt32, _ amount: Double) -> UInt32 {
+        let c = components(hex)
+        return make(c.r * (1 - amount), c.g * (1 - amount), c.b * (1 - amount))
+    }
+
+    static func mix(_ a: UInt32, _ b: UInt32, _ amount: Double) -> UInt32 {
+        let x = components(a), y = components(b)
+        return make(x.r + (y.r - x.r) * amount, x.g + (y.g - x.g) * amount, x.b + (y.b - x.b) * amount)
+    }
+
+    /// Rough luminance, used to pick a legible label colour on top of a fill.
+    static func luminance(_ hex: UInt32) -> Double {
+        let c = components(hex)
+        return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    }
+
+    /// Hue, saturation and brightness in 0…1.
+    static func hsb(_ hex: UInt32) -> (h: Double, s: Double, b: Double) {
+        let c = components(hex)
+        let high = max(c.r, c.g, c.b), low = min(c.r, c.g, c.b)
+        let delta = high - low
+        var hue = 0.0
+        if delta > 0.0001 {
+            if high == c.r { hue = ((c.g - c.b) / delta).truncatingRemainder(dividingBy: 6) }
+            else if high == c.g { hue = (c.b - c.r) / delta + 2 }
+            else { hue = (c.r - c.g) / delta + 4 }
+            hue /= 6
+            if hue < 0 { hue += 1 }
+        }
+        return (hue, high == 0 ? 0 : delta / high, high)
+    }
+
+    /// The same colour with its hue turned by `turns` (fractions of a full circle).
+    static func rotateHue(_ hex: UInt32, turns: Double) -> UInt32 {
+        let c = hsb(hex)
+        var hue = (c.h + turns).truncatingRemainder(dividingBy: 1)
+        if hue < 0 { hue += 1 }
+        let color = NSColor(hue: hue, saturation: c.s, brightness: c.b, alpha: 1)
+            .usingColorSpace(.sRGB) ?? .white
+        return make(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
     }
 }
 
