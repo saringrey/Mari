@@ -47,6 +47,23 @@ final class NativeAgentTests: XCTestCase {
         XCTAssertFalse(build.contains("read-only"))
     }
 
+    func testLocalModelsGetATextToolProtocolAndVeniceModelsDoNot() {
+        let local = NativeAgentTools.systemPrompt(base: "Brief.", directory: "/p", readOnly: false,
+                                                  attachments: [], dialect: .llamaCpp)
+        XCTAssertTrue(local.contains("<tool_call>"), "local models need the text protocol to call tools")
+        XCTAssertTrue(local.contains("edit_file"), "the protocol lists the tools so the model knows them")
+        let venice = NativeAgentTools.systemPrompt(base: "Brief.", directory: "/p", readOnly: false,
+                                                   attachments: [], dialect: .venice)
+        XCTAssertFalse(venice.contains("<tool_call>"), "Venice models call functions natively")
+    }
+
+    func testTextToolProtocolHidesChangingToolsInReadOnly() {
+        let readOnly = NativeAgentTools.textToolProtocol(readOnly: true)
+        XCTAssertTrue(readOnly.contains("read_file"))
+        XCTAssertFalse(readOnly.contains("write_file"))
+        XCTAssertFalse(readOnly.contains("run_command"))
+    }
+
     func testCanonicalPathAgreesForExistingAndNewFilesUnderASymlink() throws {
         let real = FileManager.default.temporaryDirectory.appendingPathComponent("mari-canon-\(UUID().uuidString)")
         let link = FileManager.default.temporaryDirectory.appendingPathComponent("mari-link-\(UUID().uuidString)")

@@ -476,7 +476,8 @@ final class HarnessStore {
         let reference = app.knowledge.first { $0.id == session.memoryID }
         let attachments = (reference.map { [$0.agentContext] } ?? []) + app.skills.enabledSkills.map(\.instructionText)
         let prompt = NativeAgentTools.systemPrompt(
-            base: AppState.agentInstructions, directory: session.directory ?? "", readOnly: readOnly, attachments: attachments)
+            base: AppState.agentInstructions, directory: session.directory ?? "", readOnly: readOnly,
+            attachments: attachments, dialect: route.dialect)
         var sampling = app.generation
         sampling.systemPrompt = ""
         return NativeAgentConfiguration(

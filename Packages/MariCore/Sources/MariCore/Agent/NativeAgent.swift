@@ -136,7 +136,9 @@ public actor NativeAgent {
             model: configuration.model,
             messages: [ChatMessage(role: .system, content: configuration.systemPrompt)] + history,
             stream: true,
-            tools: NativeAgentTools.definitions(readOnly: configuration.readOnly),
+            // Local models are given the tools as text in the system prompt and call them with
+            // <tool_call> blocks, because their chat templates rarely honour structured tools.
+            tools: configuration.dialect == .venice ? NativeAgentTools.definitions(readOnly: configuration.readOnly) : nil,
             veniceParameters: configuration.dialect == .venice ? VeniceParameters(includeVeniceSystemPrompt: false) : nil)
         configuration.parameters.apply(to: &request, dialect: configuration.dialect)
 
@@ -671,16 +673,46 @@ public enum NativeAgentTools {
         return tools
     }
 
-    /// The system prompt for a session: Mari's brief, where the work is, and anything attached.
-    public static func systemPrompt(base: String, directory: String, readOnly: Bool, attachments: [String]) -> String {
+    /// The system prompt for a session: Mari's brief, where the work is, how to call a tool on
+    /// this model, and anything attached.
+    public static func systemPrompt(base: String, directory: String, readOnly: Bool,
+                                    attachments: [String], dialect: ParameterDialect = .venice) -> String {
         var parts = [base, "Project folder: \(directory)\nPaths you give to tools are relative to it."]
         if readOnly {
             parts.append("This session is read-only: you can read, list and search, but not change files or run commands. Describe the change you would make, with the exact file and text, and tell the user to switch from Observe to Build if they want you to make it.")
         } else {
             parts.append("Read a file before editing it. After changing code, run a relevant check when one exists. If the user declines an action, do not retry it.")
         }
+        // How a tool is called depends on the model. Venice models call functions natively; local
+        // models get a text protocol the engine parses, because most local chat templates do not
+        // support structured tool calls — without this the model only describes the tools instead
+        // of using them.
+        if dialect == .venice {
+            parts.append("Call a tool through the function-calling interface. Never paste the tool list or their schemas back to the user; call the tools to do the work, then answer in plain language.")
+        } else {
+            parts.append(textToolProtocol(readOnly: readOnly))
+        }
         parts.append(contentsOf: attachments.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Tools as text a local model can emit. The engine parses these `<tool_call>` blocks back out
+    /// (`callsWrittenAsText`), so a model whose chat template has no structured tool support can
+    /// still act instead of merely narrating its toolbox.
+    static func textToolProtocol(readOnly: Bool) -> String {
+        let listed = definitions(readOnly: readOnly).map { tool -> String in
+            let schema = (try? JSONEncoder().encode(tool.function.parameters ?? .object([:])))
+                .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+            return "- \(tool.function.name): \(tool.function.description ?? "")\n  arguments schema: \(schema)"
+        }.joined(separator: "\n")
+        return """
+        You act only by calling a tool. To call one, write a block exactly like this and nothing else on that line:
+        <tool_call>{"name": "<tool>", "arguments": {<arguments as JSON>}}</tool_call>
+        Make one tool call, then stop and wait — its result returns as a tool message before you continue. Do not guess a result, and never answer a request to do something by listing or describing these tools: call them. When the task is done and no tool is needed, reply to the user in plain language with no tool_call block.
+
+        Available tools:
+        \(listed)
+        """
     }
 
     /// Pulls `<tool_call>{"name": …, "arguments": {…}}</tool_call>` blocks out of a reply.
